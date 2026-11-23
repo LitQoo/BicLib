@@ -26,6 +26,10 @@ namespace BicUtil.Ads
         public bool IsShowingRewardBased {get; private set;}
         public bool IsShowingAds{get{return IsShowingInterstital || IsShowingRewardBased;}}
         public float admitRewardTime = 14f;
+        // Opt-in strict policy: one explicit provider, SDK reward result only.
+        // Legacy interstitial/banner behavior is deliberately unchanged.
+        public bool StrictRewardBased { get; set; }
+        public IAdsPlatform RewardOnlyPlatform { get; set; }
         #endregion
 
         #region Event
@@ -243,6 +247,9 @@ namespace BicUtil.Ads
         int selectedRewardBasedPlatform = -1;
         public bool IsReadyRewardBased(object _adsPlacement)
         {
+            if (StrictRewardBased)
+                return !IsShowingAds && isPossiblePlayAds(_adsPlacement) &&
+                    RewardOnlyPlatform != null && RewardOnlyPlatform.IsReadyRewardBased(_adsPlacement);
             if(isPossiblePlayAds(_adsPlacement) == false){
                 if(OnNotReadyAdsCallback != null){
                     OnNotReadyAdsCallback(_adsPlacement, AdsType.RewardBase, "Time");
@@ -364,6 +371,28 @@ namespace BicUtil.Ads
 
         public void ShowRewardBased(object _adsPlacement, Action<AdsResult> _callback)
         {
+            if (StrictRewardBased)
+            {
+                if (!IsReadyRewardBased(_adsPlacement)) { _callback?.Invoke(AdsResult.Failed); return; }
+                IsShowingRewardBased = true;
+                bool completed = false;
+                void Complete(AdsResult result)
+                {
+                    if (completed) return;
+                    completed = true; IsShowingRewardBased = false;
+                    if (result == AdsResult.Finished) UpdateLastPlayedAdsTime(_adsPlacement);
+                    OnAfterPlayedAdsCallback?.Invoke(_adsPlacement, AdsType.RewardBase, result);
+                    _callback?.Invoke(result);
+                    increaseCount(AdsStat.REWARD, result);
+                }
+                try
+                {
+                    OnBeforePlayAdsCallback?.Invoke(_adsPlacement, AdsType.RewardBase);
+                    RewardOnlyPlatform.ShowRewardBased(_adsPlacement, Complete);
+                }
+                catch (Exception) { Complete(AdsResult.Failed); }
+                return;
+            }
             IsShowingRewardBased = true;
             
             if(isPossiblePlayAds(_adsPlacement) == false){
