@@ -1,4 +1,4 @@
-#if BICUTIL_ADMOB
+﻿#if BICUTIL_ADMOB
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -22,6 +22,11 @@ namespace BicUtil.Ads{
         // Low-volume lifecycle signals, never emitted by readiness polling. Consumers
         // can distinguish no-fill/load failures from ads loaded but never displayed.
         public event Action<string, string, int> Diagnostic;
+        public event Action<AdmobAdDiagnostic> Lifecycle;
+        public event Action<AdmobRevenue> Paid;
+        // Return an immutable/copyable primitive snapshot. Banner callbacks can
+        // call this from SDK threads; do not access Unity objects in the provider.
+        public Func<object, string, Dictionary<string, object>> CaptureImpressionContext;
 
         private void report(string format, string stage, int errorCode = -1)
         {
@@ -212,6 +217,8 @@ namespace BicUtil.Ads{
             public int Failures;
             public float RetryAfter;
             public float LoadedAt;
+            public string UnitId, LoadRequestId;
+            public AdmobImpression Impression;
         }
 
         private readonly Dictionary<string, AdSlot<InterstitialAd>> interstitialSlots =
@@ -227,6 +234,7 @@ namespace BicUtil.Ads{
             if (!slots.TryGetValue(id, out var slot))
             {
                 slot = new AdSlot<T>();
+                slot.UnitId = id;
                 slots.Add(id, slot);
             }
             return slot;
@@ -237,7 +245,34 @@ namespace BicUtil.Ads{
             if (slot.Pending || slot.Showing || slot.Ad != null || Time.realtimeSinceStartup < slot.RetryAfter)
                 return false;
             slot.Pending = true;
+            slot.LoadRequestId = Guid.NewGuid().ToString("N");
             return true;
+        }
+
+        private void trace<T>(AdSlot<T> slot, string format, string stage, int code = -1, string domain = null) where T : class
+        {
+            report(format, stage, code);
+            try { Lifecycle?.Invoke(new AdmobAdDiagnostic { Format = format, Stage = stage, ErrorCode = code,
+                ErrorDomain = domain ?? "", AdUnitId = slot.UnitId, LoadRequestId = slot.LoadRequestId,
+                AdInstanceId = slot.Impression?.AdInstanceId, ShowAttemptId = slot.Impression?.ShowAttemptId }); }
+            catch (Exception error) { Debug.LogException(error); }
+        }
+
+        private void trace(AdmobImpression value,string stage)
+        {
+            report(value.Format,stage,-1);
+            Lifecycle?.Invoke(new AdmobAdDiagnostic {Format=value.Format,Stage=stage,
+                AdUnitId=value.AdUnitId,LoadRequestId=value.LoadRequestId,
+                AdInstanceId=value.AdInstanceId,ShowAttemptId=value.ShowAttemptId});
+        }
+
+        private AdmobImpression impression(string unit, string format, string request, object placement)
+            => new AdmobImpression(unit, format, request, () => CaptureImpressionContext?.Invoke(placement, format));
+
+        private void paid(AdmobImpression captured, AdValue value, ResponseInfo response)
+        {
+            try { captured.Paid(value, response?.GetResponseId(), response?.GetLoadedAdapterResponseInfo()?.AdSourceName, Paid); }
+            catch (Exception error) { Dispatch(() => Debug.LogException(error)); }
         }
 
         private static void retryLoad<T>(AdSlot<T> slot, Action load, float firstDelay) where T : class
@@ -254,7 +289,7 @@ namespace BicUtil.Ads{
                 return;
             }
             // Keep Pending set throughout the wait: UI polling cannot create another retry chain.
-            BicTween.Delay(delay).SubscribeComplete(() => {
+            AdmobLifetime.Schedule(delay, () => {
                 slot.Pending = false;
                 load();
             });
@@ -264,7 +299,7 @@ namespace BicUtil.Ads{
         {
             slot.Pending = true;
             slot.RetryAfter = Time.realtimeSinceStartup + 0.5f;
-            BicTween.Delay(0.5f).SubscribeComplete(() => {
+            AdmobLifetime.Schedule(0.5f, () => {
                 slot.Pending = false;
                 load();
             });
@@ -281,7 +316,7 @@ namespace BicUtil.Ads{
                 if (!expired && slot.Ad.CanShowAd()) return true;
                 slot.Ad.Destroy();
                 slot.Ad = null;
-                report("interstitial", expired ? "cache_expired" : "cache_invalid");
+                trace(slot,"interstitial", expired ? "cache_expired" : "cache_invalid");
             }
             LoadInterstitial(_adsType);
             return false;
@@ -292,6 +327,8 @@ namespace BicUtil.Ads{
             if (!IsReadyInterstitial(_adsType)) { _callback?.Invoke(AdsResult.Failed); return; }
             var slot = getSlot(interstitialSlots, adsData[_adsType].PlatformId);
             var ad = slot.Ad;
+            var captured = slot.Impression;
+            captured?.BindShowContext();
             slot.Ad = null;
             slot.Showing = true;
             fullScreenShowing = true;
@@ -300,7 +337,7 @@ namespace BicUtil.Ads{
             Action<AdsResult> finish = result => Dispatch(() => {
                 if (completed) return;
                 completed = true;
-                report("interstitial", result == AdsResult.Failed ? "show_failed" : "closed", showErrorCode);
+                trace(slot,"interstitial", result == AdsResult.Failed ? "show_failed" : "closed", showErrorCode);
                 ad.Destroy();
                 slot.Showing = false;
                 fullScreenShowing = false;
@@ -312,7 +349,7 @@ namespace BicUtil.Ads{
                 showErrorCode = error.GetCode();
                 finish(AdsResult.Failed);
             };
-            try { ad.Show(); }
+            try { trace(slot,"interstitial","show_requested"); ad.Show(); }
             catch (Exception error) { Debug.LogException(error); finish(AdsResult.Failed); }
         }
 
@@ -324,6 +361,8 @@ namespace BicUtil.Ads{
             var id = adsData[_adsType].PlatformId;
             var slot = getSlot(interstitialSlots, id);
             if (!beginLoad(slot)) return;
+            slot.Impression = null;
+            trace(slot,"interstitial","load_started");
             try
             {
                 Debug.Log("[Admob] Interstitial load started");
@@ -332,7 +371,7 @@ namespace BicUtil.Ads{
                     {
                         ad?.Destroy();
                         Debug.LogWarning("[Admob] Interstitial load failed: " + error);
-                        report("interstitial", "load_failed", error == null ? -1 : error.GetCode());
+                        trace(slot,"interstitial", "load_failed", error == null ? -1 : error.GetCode(), error?.GetDomain());
                         retryLoad(slot, () => loadInterstitial(_adsType, _time), _time);
                         return;
                     }
@@ -341,14 +380,18 @@ namespace BicUtil.Ads{
                     slot.Failures = 0;
                     slot.RetryAfter = 0;
                     slot.LoadedAt = Time.realtimeSinceStartup;
-                    ad.OnAdImpressionRecorded += () => Dispatch(() => report("interstitial", "impression"));
-                    report("interstitial", "loaded");
+                    var captured = impression(id,"interstitial",slot.LoadRequestId,_adsType);
+                    slot.Impression = captured;
+                    var response = ad.GetResponseInfo();
+                    ad.OnAdPaid += value => paid(captured,value,response);
+                    ad.OnAdImpressionRecorded += () => Dispatch(() => trace(captured,"impression"));
+                    trace(slot,"interstitial", "loaded");
                 }));
             }
             catch (Exception error)
             {
                 Debug.LogException(error);
-                report("interstitial", "load_exception");
+                trace(slot,"interstitial", "load_exception");
                 retryLoad(slot, () => loadInterstitial(_adsType, _time), _time);
             }
         }
@@ -366,6 +409,8 @@ namespace BicUtil.Ads{
             if (!CanServeAds) return;
             var slot = getSlot(rewardedSlots, _adsId);
             if (!beginLoad(slot)) return;
+            slot.Impression = null;
+            trace(slot,"rewarded","load_started");
             try
             {
                 Debug.Log("[Admob] Rewarded load started");
@@ -374,7 +419,7 @@ namespace BicUtil.Ads{
                     {
                         ad?.Destroy();
                         Debug.LogWarning("[Admob] Rewarded load failed: " + error);
-                        report("rewarded", "load_failed", error == null ? -1 : error.GetCode());
+                        trace(slot,"rewarded", "load_failed", error == null ? -1 : error.GetCode(), error?.GetDomain());
                         retryLoad(slot, () => loadRewardBased(_adsId, _time), _time);
                         return;
                     }
@@ -383,14 +428,18 @@ namespace BicUtil.Ads{
                     slot.Failures = 0;
                     slot.RetryAfter = 0;
                     slot.LoadedAt = Time.realtimeSinceStartup;
-                    ad.OnAdImpressionRecorded += () => Dispatch(() => report("rewarded", "impression"));
-                    report("rewarded", "loaded");
+                    var captured = impression(_adsId,"rewarded",slot.LoadRequestId,_adsId);
+                    slot.Impression = captured;
+                    var response = ad.GetResponseInfo();
+                    ad.OnAdPaid += value => paid(captured,value,response);
+                    ad.OnAdImpressionRecorded += () => Dispatch(() => trace(captured,"impression"));
+                    trace(slot,"rewarded", "loaded");
                 }));
             }
             catch (Exception error)
             {
                 Debug.LogException(error);
-                report("rewarded", "load_exception");
+                trace(slot,"rewarded", "load_exception");
                 retryLoad(slot, () => loadRewardBased(_adsId, _time), _time);
             }
         }
@@ -400,6 +449,8 @@ namespace BicUtil.Ads{
             if (!IsReadyRewardBased(_adsType)) { _callback?.Invoke(AdsResult.Failed); return; }
             var slot = getSlot(rewardedSlots, adsData[_adsType].PlatformId);
             var ad = slot.Ad;
+            var captured = slot.Impression;
+            captured?.BindShowContext();
             slot.Ad = null;
             slot.Showing = true;
             fullScreenShowing = true;
@@ -409,7 +460,7 @@ namespace BicUtil.Ads{
             Action<bool> finish = failed => Dispatch(() => {
                 if (completed) return;
                 completed = true;
-                report("rewarded", failed ? "show_failed" : "closed", showErrorCode);
+                trace(slot,"rewarded", failed ? "show_failed" : "closed", showErrorCode);
                 ad.Destroy();
                 slot.Showing = false;
                 fullScreenShowing = false;
@@ -421,7 +472,7 @@ namespace BicUtil.Ads{
                 showErrorCode = error.GetCode();
                 finish(true);
             };
-            try { ad.Show(reward => Dispatch(() => earned = true)); }
+            try { trace(slot,"rewarded","show_requested"); ad.Show(reward => Dispatch(() => earned = true)); }
             catch (Exception error) { Debug.LogException(error); finish(true); }
         }
 
@@ -435,7 +486,7 @@ namespace BicUtil.Ads{
                 if (!expired && slot.Ad.CanShowAd()) return true;
                 slot.Ad.Destroy();
                 slot.Ad = null;
-                report("rewarded", expired ? "cache_expired" : "cache_invalid");
+                trace(slot,"rewarded", expired ? "cache_expired" : "cache_invalid");
             }
             LoadRewardBased(_adsType);
             return false;
@@ -452,6 +503,8 @@ namespace BicUtil.Ads{
         {
             if(CanServeAds && adsData.ContainsKey(_adsType) == true){
                 var _banner = MonoBehaviour.Instantiate(Resources.Load<AdmobBannerController>("AdmobBanner"));
+                _banner.ConfigureTelemetry(value => Paid?.Invoke(value),
+                    () => CaptureImpressionContext?.Invoke(_adsType,"banner"), value => Lifecycle?.Invoke(value));
                 _banner.Load(adsData[_adsType].PlatformId, _adsType, _onLoadBannerAction, buildRequest());
                 return _banner;
             }else{

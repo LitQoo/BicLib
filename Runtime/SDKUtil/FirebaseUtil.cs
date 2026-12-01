@@ -1,4 +1,4 @@
-#if BICUTIL_ANALYTICS_FIREBASE
+﻿#if BICUTIL_ANALYTICS_FIREBASE
 using System;
 using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
@@ -157,7 +157,7 @@ namespace BicUtil.SDKUtil
                     else
                     {
                         Debug.LogError($"Could not resolve Firebase dependencies: {dependencyStatus}");
-                        await UniTask.Delay(retryDelayMs);
+                        await UniTask.Delay(retryDelayMs,ignoreTimeScale:true);
                         retryDelayMs += retryDelayMs / 2;
                     }
                 }
@@ -165,7 +165,7 @@ namespace BicUtil.SDKUtil
                 {
                     Debug.LogError($"Firebase initialization failed: {e.Message}");
                     // Analytics.Analytics.LogException(e);
-                    await UniTask.Delay(retryDelayMs);
+                    await UniTask.Delay(retryDelayMs,ignoreTimeScale:true);
                 }
             }
 
@@ -502,9 +502,10 @@ namespace BicUtil.SDKUtil
                        // 데이터 가져오기 및 활성화 시도
                        bool isCompleted = await remoteConfig.FetchAndActivateAsync();
 
-                       if (isCompleted)
+                       // false means a successful fetch with no newly activated values, not a failure.
                        {
                             Analytics.Analytics.Event("DoneFetchAndActivateAsync", new Dictionary<string, object> {
+                                {"Activated",isCompleted?1:0},
                                 {
                                     "RealtimeSinceStartup",
                                     (int)UnityEngine.Time.realtimeSinceStartup
@@ -543,13 +544,13 @@ namespace BicUtil.SDKUtil
                        if (attempt < maxRetries)
                        {
                            Debug.Log($"Retrying in {retryDelayMs} ms...");
-                           await UniTask.Delay(retryDelayMs);
+                           await UniTask.Delay(retryDelayMs,ignoreTimeScale:true);
                        }
                    }
                }
 
                // 모든 재시도가 실패한 경우 최종 에러 로그를 남깁니다.
-               Debug.LogError("❌ Failed to fetch Remote Config after all retries.");
+               Debug.LogWarning("[Firebase] Remote Config unavailable after bounded retries; keeping defaults/cache.");
                Analytics.Analytics.Event("FirebaseFetchRemoteConfigFail", new Dictionary<string, object> {
                    {
                        "RealtimeSinceStartup",
