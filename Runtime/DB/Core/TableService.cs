@@ -31,6 +31,11 @@ namespace BicDB.Core
         static private TableContainer<QueryModel> queryTable;
         static public bool IsLoaded{get=>isInit;}
         static public IInspector Inspector{get=>inspector;}
+        // Opt-in host storage; existing games retain encrypted file storage.
+        public static ITableStorage PersistenceStorage {get;set;}
+        public static object PersistenceParameter {get;set;}
+        static ITableStorage HostStorage=>PersistenceStorage??FileStorage.GetInstance();
+        static object HostParameter=>PersistenceStorage==null?new FileStorageParameter("filesystem"):PersistenceParameter;
         static private IInspector inspector;
         #endregion
 
@@ -199,8 +204,8 @@ namespace BicDB.Core
             init();
             
             var _loader = new TableLoader();
-            _loader.AddTable(tableInfo, BicDB.Storage.FileStorage.GetInstance(), new FileStorageParameter("filesystem"), setupSysTable);
-            _loader.AddTable(queryTable, BicDB.Storage.FileStorage.GetInstance(), new FileStorageParameter("filesystem"), _result=>true);
+            _loader.AddTable(tableInfo, HostStorage, HostParameter, setupSysTable);
+            _loader.AddTable(queryTable, HostStorage, HostParameter, _result=>true);
             _loader.Load(_callback, 3);
         }
 
@@ -208,8 +213,8 @@ namespace BicDB.Core
             init();
 
             var _loader = new TableLoader();
-            _loader.AddTable(tableInfo, BicDB.Storage.FileStorage.GetInstance(), new FileStorageParameter("filesystem"), setupSysTable);
-            _loader.AddTable(queryTable, BicDB.Storage.FileStorage.GetInstance(), new FileStorageParameter("filesystem"), _result=>true);
+            _loader.AddTable(tableInfo, HostStorage, HostParameter, setupSysTable);
+            _loader.AddTable(queryTable, HostStorage, HostParameter, _result=>true);
 
             var _result = await _loader.LoadAsync(3);
             return _result;

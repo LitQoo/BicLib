@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
@@ -11,6 +11,7 @@ namespace BicUtil.Analytics
 
     public class Analytics : BicUtil.SingletonBase.SingletonBase<Analytics>
     {
+        public static Action<string,Dictionary<string,object>,int> EventOverride;
         private List<IAnalyticsLib> libList = new List<IAnalyticsLib>();
         private bool isEnable = false;
         private EventParamSetter eventParamSetter = null;
@@ -25,6 +26,7 @@ namespace BicUtil.Analytics
 
         public override void Initialize()
         {
+            if(EventOverride!=null)return;
             #if BICUTIL_ANALYTICS_APPSFLYER
             this.addService(new AppsFlyerAnalytics());
             #endif
@@ -71,6 +73,11 @@ namespace BicUtil.Analytics
         }
 
         static public void Event(string _eventName, Dictionary<string, object> _eventData = null, int _count = 1){
+            if(EventOverride!=null){
+                try{EventOverride(_eventName,_eventData,_count);}
+                catch(Exception error){Debug.LogWarning("[Analytics] Host sink unavailable: "+error.GetType().Name);}
+                return;
+            }
             if(_eventData == null && Instance.eventParamSetter != null){
                 _eventData = new Dictionary<string, object>();
             }

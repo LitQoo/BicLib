@@ -15,6 +15,8 @@ namespace BicUtil.Splash
         }
 
         private async UniTaskVoid loadTableService(){
+            try{await OnBeforeLoadAsync();}
+            catch(System.Exception){await callFailedToLoadAsync(new Result(10, "", 0, "Profile preparation failed"), "SplashProfilePreparationFailed");return;}
             TableService.OnSetup += (_result)=>{
                 var _version = "0";
                 try{
@@ -75,6 +77,7 @@ namespace BicUtil.Splash
             _isDestoryed = true;
         }
 
+        protected virtual UniTask OnBeforeLoadAsync()=>UniTask.CompletedTask;
         protected abstract void OnSetup();
         protected abstract UniTask OnLoadedTableServiceAsync();
         protected abstract UniTask OnFailedToLoadAsync(Result _result);
