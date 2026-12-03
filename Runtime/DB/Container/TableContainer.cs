@@ -1,4 +1,5 @@
-﻿using System.Text;
+using PlayerPrefs = BicUtil.Storage.HostPreferences;
+using System.Text;
 using System;
 using System.Collections.Generic;
 using System.Linq;

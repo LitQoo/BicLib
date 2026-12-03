@@ -1,3 +1,4 @@
+using PlayerPrefs = BicUtil.Storage.HostPreferences;
 using System.Collections;
 using System.Collections.Generic;
 using BicDB.Container;
